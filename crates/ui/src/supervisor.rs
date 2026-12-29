@@ -870,7 +870,7 @@ impl WallpaperSupervisor {
 
     /// Stops all active wallpaper workers and clears assignments.
     pub fn stop(&mut self) {
-        self.terminate_all_children();
+        self.stop_children(false);
         self.workers.clear();
         self.paused = false;
         self.last_error = None;
@@ -904,14 +904,15 @@ impl WallpaperSupervisor {
         Some(&slot.wallpaper_path)
     }
 
-    /// Pauses or resumes all active wallpapers (stopping workers while paused for guaranteed 0% GPU).
+    /// Plasma needs the worker's Wayland surface to keep the paused frame visible.
+    /// Other desktops continue to release the workers while paused.
     pub fn set_paused(&mut self, paused: bool, settings: &AppSettings) -> Result<(), String> {
         if self.paused == paused {
             return Ok(());
         }
         self.paused = paused;
         if paused {
-            self.terminate_all_children();
+            self.stop_children(true);
             Ok(())
         } else {
             self.last_error = None;
@@ -919,10 +920,17 @@ impl WallpaperSupervisor {
         }
     }
 
-    /// Starts a worker for every slot whose worker was stopped by the pause.
+    /// Resume existing Plasma surfaces and start workers for the other slots.
     fn start_paused_slots(&mut self, settings: &AppSettings) -> Result<(), String> {
         let keys: Vec<String> = self.workers.keys().cloned().collect();
         for key in keys {
+            #[cfg(target_os = "linux")]
+            if let Some(slot) = self.workers.get_mut(&key) {
+                if send_pause(slot, false) {
+                    continue;
+                }
+                terminate_slot(slot);
+            }
             let path = self.workers[&key].wallpaper_path.clone();
             let quiet = self.has_sound(&path, &key);
             let (child, telemetry) =
@@ -997,7 +1005,19 @@ impl WallpaperSupervisor {
     where
         F: Fn(&Path) -> bool,
     {
-        if self.workers.is_empty() || self.paused {
+        if self.paused {
+            // A settings change needs a fresh worker on resume. Closing the pipe
+            // keeps the current frame on screen until then.
+            #[cfg(target_os = "linux")]
+            for slot in self
+                .workers
+                .values_mut()
+                .filter(|s| predicate(&s.wallpaper_path))
+            {
+                if let Some(child) = &mut slot.child {
+                    child.stdin.take();
+                }
+            }
             return Ok(());
         }
         let targets: Vec<(String, PathBuf, String)> = self
@@ -1022,21 +1042,10 @@ impl WallpaperSupervisor {
         normalized_key: &str,
         settings: &AppSettings,
     ) -> Result<(), String> {
-        if self.paused {
-            return Ok(());
-        }
-        let targets: Vec<(String, PathBuf, String)> = self
-            .workers
-            .iter()
-            .filter(|(_, s)| {
-                frame_scene::normalize_wallpaper_key(&s.wallpaper_path) == normalized_key
-            })
-            .map(|(k, s)| (k.clone(), s.wallpaper_path.clone(), s.title.clone()))
-            .collect();
-        for (key, path, title) in targets {
-            self.apply_on_monitor(&key, path, Some(title), settings)?;
-        }
-        Ok(())
+        self.reload_matching(
+            |path| frame_scene::normalize_wallpaper_key(path) == normalized_key,
+            settings,
+        )
     }
 
     /// Returns the primary active wallpaper path, if any.
@@ -1054,6 +1063,11 @@ impl WallpaperSupervisor {
         self.workers
             .values()
             .any(|s| frame_scene::normalize_wallpaper_key(&s.wallpaper_path) == normalized_key)
+    }
+
+    /// Paused Plasma workers still hold their surfaces and consume memory.
+    pub(crate) fn has_live_workers(&self) -> bool {
+        self.workers.values().any(|slot| slot.child.is_some())
     }
 
     /// Returns whether manual pause is enabled.
@@ -1473,7 +1487,7 @@ impl WallpaperSupervisor {
             self.displaced.clear();
         }
         if snapshot.paused || snapshot.slots.is_empty() {
-            self.terminate_all_children();
+            self.stop_children(false);
             self.workers = plan
                 .start
                 .into_iter()
@@ -1831,11 +1845,14 @@ impl WallpaperSupervisor {
 
         let (effective_volume, effective_muted) = settings.effective_audio_for_path(wallpaper_path);
         let mut cmd = Command::new(&self.worker_exe);
-        // Keep the title compatible with older Plasma plugins. Only the private
-        // compositor interprets this app id as a request to fade in a replacement.
+        cmd.stdin(Stdio::null());
         #[cfg(target_os = "linux")]
-        if settings.smooth_transition && frame_desktop_host::DesktopHost::is_plasma_session() {
-            cmd.env("FRAME_PLASMA_APP_ID", "io.github.frame_rust.Wallpaper.Fade");
+        if frame_desktop_host::DesktopHost::is_plasma_session() {
+            cmd.env("FRAME_PAUSE_STDIN", "1").stdin(Stdio::piped());
+            // Only the private compositor interprets this app id as a fade request.
+            if settings.smooth_transition {
+                cmd.env("FRAME_PLASMA_APP_ID", "io.github.frame_rust.Wallpaper.Fade");
+            }
         }
         cmd.arg("run-wallpaper")
             .arg(wallpaper_path)
@@ -1923,13 +1940,12 @@ impl WallpaperSupervisor {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n.eq_ignore_ascii_case(frame_scene::STREAM_MANIFEST_FILE));
-        cmd.stdin(Stdio::null())
-            .stdout(if is_stream {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stderr(stderr_stdio);
+        cmd.stdout(if is_stream {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stderr(stderr_stdio);
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
         #[cfg(target_os = "linux")]
@@ -1972,10 +1988,13 @@ impl WallpaperSupervisor {
         }
     }
 
-    fn terminate_all_children(&mut self) {
+    fn stop_children(&mut self, pause: bool) {
         self.terminate_retiring_children("default");
         let mut flushed: u64 = 0;
         for slot in self.workers.values_mut() {
+            if pause && send_pause(slot, true) {
+                continue;
+            }
             flushed = flushed.saturating_add(take_slot_bytes(&slot.telemetry));
             terminate_slot(slot);
         }
@@ -2055,6 +2074,19 @@ fn shorten_error_line(line: &str) -> String {
     }
     let end = (0..=157).rfind(|&i| line.is_char_boundary(i)).unwrap_or(0);
     format!("{}…", &line[..end])
+}
+
+// Only Plasma workers have piped stdin. Never let a stalled renderer block the UI.
+fn send_pause(slot: &mut WorkerSlot, paused: bool) -> bool {
+    use std::io::Write;
+    let Some(pipe) = slot.child.as_mut().and_then(|child| child.stdin.as_mut()) else {
+        return false;
+    };
+    #[cfg(target_os = "linux")]
+    if rustix::io::ioctl_fionbio(&*pipe, true).is_err() {
+        return false;
+    }
+    pipe.write_all(&[u8::from(paused)]).is_ok()
 }
 
 fn terminate_slot(slot: &mut WorkerSlot) {
@@ -2151,7 +2183,7 @@ impl Default for WallpaperSupervisor {
 
 impl Drop for WallpaperSupervisor {
     fn drop(&mut self) {
-        self.terminate_all_children();
+        self.stop_children(false);
         // Exiting first would cut the workers' clean shutdown short.
         #[cfg(target_os = "linux")]
         wait_for_stopping_workers();

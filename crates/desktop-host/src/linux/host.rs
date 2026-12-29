@@ -14,7 +14,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -81,6 +81,9 @@ pub struct DesktopHost {
     last_cursor_report: Option<(i32, i32, i32)>,
     cursor_watch: Option<CursorWatch>,
     pause_states: Arc<HashMap<String, PauseReason>>,
+    // Only manager-launched Plasma workers receive pause commands on stdin.
+    pause_pipe: Option<std::io::Stdin>,
+    manual_pause: bool,
     app_rule_mute: bool,
     window_mute: bool,
     /// Names of the last focused application, so `/proc` is read once per focus change.
@@ -172,6 +175,11 @@ impl DesktopHost {
             retired: Vec::new(),
             stage: stage_monitors(&layout, &monitors),
             pause_states: Arc::default(),
+            pause_pipe: (kind == BackendKind::Plasma
+                && std::env::var_os("FRAME_PAUSE_STDIN").is_some())
+            .then(std::io::stdin)
+            .filter(|pipe| rustix::io::ioctl_fionbio(pipe, true).is_ok()),
+            manual_pause: false,
             app_rule_mute: false,
             window_mute: false,
             foreground_names: None,
@@ -324,7 +332,14 @@ impl DesktopHost {
             if remaining.is_zero() {
                 return;
             }
-            std::thread::sleep(remaining.min(WAIT_SLICE));
+            let slice = remaining.min(WAIT_SLICE);
+            if let Some(pipe) = &self.pause_pipe {
+                if wait_readable(pipe.as_fd(), Some(slice)) {
+                    return;
+                }
+            } else {
+                std::thread::sleep(slice);
+            }
         }
     }
 
@@ -420,7 +435,8 @@ impl DesktopHost {
         }
         merge_resized(&mut out.topology_diff, resized);
         // Take every flag (no short-circuit), or a stale one would end the next wait at once.
-        let signals_changed = self.system.take_changed()
+        let signals_changed = self.poll_manual_pause()
+            | self.system.take_changed()
             | self.backend.take_window_state_changed()
             | self.state.toplevels.take_changed();
         // Discard input arriving while the previous policy was paused, including
@@ -631,6 +647,25 @@ impl DesktopHost {
         (Some(shell), false)
     }
 
+    // Read the latest state, so quick pause/resume pairs need no extra frame.
+    // On EOF keep the last state until the supervisor replaces this worker.
+    fn poll_manual_pause(&mut self) -> bool {
+        let Some(pipe) = &self.pause_pipe else {
+            return false;
+        };
+        let mut commands = [0u8; 64];
+        match rustix::io::read(pipe, &mut commands) {
+            Ok(0) => self.pause_pipe = None,
+            Ok(n) => {
+                let paused = commands[n - 1] != 0;
+                return std::mem::replace(&mut self.manual_pause, paused) != paused;
+            }
+            Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
+            Err(_) => self.pause_pipe = None,
+        }
+        false
+    }
+
     /// Re-evaluates the pause states and the app-rule mute from the cached signals.
     fn refresh_pause_states(&mut self) {
         let (shell, workspace_aware) = self.window_state();
@@ -680,7 +715,7 @@ impl DesktopHost {
             );
             evaluate_window_mute(&everywhere, policy)
         };
-        let evaluated: HashMap<_, _> = evaluate_pause_states_with_fullscreen(
+        let mut evaluated: HashMap<_, _> = evaluate_pause_states_with_fullscreen(
             &self.monitors_cache,
             &signals,
             policy,
@@ -688,6 +723,11 @@ impl DesktopHost {
         )
         .into_iter()
         .collect();
+        if self.manual_pause {
+            for reason in evaluated.values_mut() {
+                *reason = PauseReason::Manual;
+            }
+        }
         if *self.pause_states != evaluated {
             tracing::info!(states = ?evaluated, "wallpaper pause states changed");
             self.pause_states = Arc::new(evaluated);
