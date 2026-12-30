@@ -6,6 +6,7 @@ import "bridge"
 Item {
     id: root
     property string connector: Screen.name
+    readonly property bool hasWallpaper: !!view?.surface?.hasContent
 
     // Folder View can consume hover before it reaches the window handler.
     // Listen to its desktop-sized icon area without changing input acceptance.
