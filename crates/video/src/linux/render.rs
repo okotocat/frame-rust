@@ -278,7 +278,7 @@ struct ThreadInput {
     wl_display: usize,
     wl_surface: usize,
     size: (u32, u32),
-    target: Option<Target>,
+    targets: Vec<Target>,
     prepare: Prepare,
 }
 
@@ -313,7 +313,7 @@ impl RenderThread {
         wl_display: *mut c_void,
         wl_surface: *mut c_void,
         size: (u32, u32),
-        target: Option<Target>,
+        targets: Vec<Target>,
         prepare: Prepare,
     ) -> Result<Self> {
         let shared = Arc::new(RenderShared {
@@ -327,7 +327,7 @@ impl RenderThread {
             wl_display: wl_display as usize,
             wl_surface: wl_surface as usize,
             size,
-            target,
+            targets,
             prepare,
         };
         let (ready_tx, ready_rx) = mpsc::channel();
@@ -413,7 +413,7 @@ fn render_main(input: ThreadInput, shared: Arc<RenderShared>, ready: mpsc::Sende
             input.wl_surface as *mut c_void,
             input.size.0,
             input.size.1,
-            input.target,
+            input.targets,
         )
     } {
         Ok(egl) => egl,
@@ -454,10 +454,16 @@ fn render_main(input: ThreadInput, shared: Arc<RenderShared>, ready: mpsc::Sende
         let flags = context.update();
         if resized || flags & MPV_RENDER_UPDATE_FRAME != 0 {
             // Asked before rendering, which consumes the queued frame.
-            let video = !shared.presented.load(Ordering::Relaxed) && context.has_video_frame();
+            let first = !shared.presented.load(Ordering::Relaxed);
+            let video = first && context.has_video_frame();
             if let Err(err) = context.render(size.0, size.1, !egl.readback()) {
                 tracing::error!(error = %err, "video rendering failed; stopping the render thread");
                 break;
+            }
+            // Consume mpv's initial empty updates without mapping a blank surface.
+            // A hidden Plasma view can withhold its callback until it becomes visible.
+            if first && !video && egl.readback() {
+                continue;
             }
             match egl.swap() {
                 Ok(true) => {}

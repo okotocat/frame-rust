@@ -17,6 +17,8 @@ mod phase3;
 mod phase4a;
 mod phase4b;
 mod phase5;
+#[cfg(target_os = "linux")]
+mod plasma_video;
 #[cfg(any(windows, target_os = "linux"))]
 mod play_limit;
 mod present_stall;
@@ -81,7 +83,7 @@ fn attach_video(
 ) -> frame_video::Result<VideoPlayer> {
     #[cfg(target_os = "linux")]
     let config = VideoPlayerConfig {
-        plasma_shm: win.plasma_shm_target(),
+        plasma_shm: win.plasma_shm_target().into_iter().collect(),
         ..config
     };
     let bounds = win.monitor().bounds;
@@ -1293,8 +1295,37 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     .then(|| clone_show::CloneShow::new(&host));
     #[cfg(windows)]
     let mut single_decode = clone_show.is_some();
-    #[cfg(not(windows))]
-    let single_decode = false;
+    #[cfg(target_os = "linux")]
+    let allow_mirror =
+        !span_all && display_ov.stop_after.is_none() && !has_flag(flag_args, "--no-single-decode");
+    #[cfg(target_os = "linux")]
+    let mirror_plan = |host: &DesktopHost| {
+        if allow_mirror {
+            plasma_video::Mirror::plan(host, scale_mode)
+        } else {
+            None
+        }
+    };
+    #[cfg(target_os = "linux")]
+    let start_mirror = |plan: Option<plasma_video::Mirror>,
+                        host: &DesktopHost,
+                        players: &mut HashMap<String, VideoPlayer>| {
+        let Some(plan) = plan else {
+            return false;
+        };
+        match plan.start(host, &mpv_lib, &player_cfg, &media_path) {
+            Ok((name, player)) => {
+                players.insert(name, player);
+                true
+            }
+            Err(err) => {
+                eprintln!("Cannot share Plasma video, using separate players: {err}");
+                false
+            }
+        }
+    };
+    #[cfg(target_os = "linux")]
+    let mut single_decode = start_mirror(mirror_plan(&host), &host, &mut players);
     #[cfg(windows)]
     if let (Some(show), Some(win)) = (&clone_show, host.windows().first()) {
         let player = show
@@ -1326,7 +1357,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     let backend_label = linux_video_backend_label(backend);
     println!(
         "frame-rust Phase 2 video wallpaper running ({} monitor(s), title={:?}, media=`{}`, libmpv {}.{} from `{}`, backend={}, scale={:?}). Press Ctrl-C to stop.",
-        players.len(),
+        host.windows().len(),
         project_title.as_deref().unwrap_or("<direct file>"),
         media_path.display(),
         api_maj,
@@ -1450,6 +1481,23 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
                 players.insert(first.monitor().device_name.clone(), player);
             }
         }
+        // The worker must release every removed wl_surface before the next host poll.
+        // On a transition out of a mirror, even the unchanged outputs need new players.
+        #[cfg(target_os = "linux")]
+        let rebuild_all = if !events.topology_diff.is_empty() && allow_mirror {
+            let plan = mirror_plan(&host);
+            if single_decode || plan.is_some() {
+                players.clear();
+                single_decode = start_mirror(plan, &host, &mut players);
+                !single_decode
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        #[cfg(windows)]
+        let rebuild_all = false;
         if !events.topology_diff.is_empty() && !single_decode {
             for removed in &events.topology_diff.removed {
                 players.remove(removed);
@@ -1464,11 +1512,13 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
                     player.resize(win.monitor().bounds.width(), win.monitor().bounds.height());
                 }
             }
-            for added in &events.topology_diff.added {
-                if let Some(win) = host
-                    .windows()
-                    .iter()
-                    .find(|w| w.monitor().device_name == added.device_name)
+            for win in host.windows() {
+                if rebuild_all
+                    || events
+                        .topology_diff
+                        .added
+                        .iter()
+                        .any(|added| win.monitor().device_name == added.device_name)
                 {
                     let player = crate::attach_video(&mpv_lib, win, player_cfg.clone())
                         .map_err(|e| e.to_string())?;
@@ -1478,7 +1528,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
                         win.monitor().bounds.height(),
                     );
                     player.load_file(&media_path).map_err(|e| e.to_string())?;
-                    players.insert(added.device_name.clone(), player);
+                    players.insert(win.monitor().device_name.clone(), player);
                 }
             }
         }
@@ -1542,6 +1592,13 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
             }
             if let Err(err) = player.set_paused(should_pause) {
                 eprintln!("Pause update warning on {name}: {err}");
+            }
+            #[cfg(target_os = "linux")]
+            if check_pause
+                && !has_flag(flag_args, "--hq-scaling")
+                && let Err(err) = player.check_plasma_scaling()
+            {
+                eprintln!("Cannot adjust Plasma scaling on {name}: {err}");
             }
             // Added music plays instead of the video's own sound.
             let _ = player

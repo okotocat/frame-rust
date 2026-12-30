@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run after cargo build --locked -p frame-tools. No Plasma session or plugin install needed.
 # Pass --manager after also building frame-ui to check late plugin startup and recovery.
+# Pass --mirror to test one video decoder across two outputs (requires ffmpeg and libmpv).
 # QML6, FRAME_TOOLS_BIN and FRAME_UI_BIN may point to other builds.
 set -euo pipefail
 script=$(realpath "${BASH_SOURCE[0]}")
@@ -110,6 +111,79 @@ if [[ -z "${VK_DRIVER_FILES:-}${VK_ICD_FILENAMES:-}" ]]; then
         if [[ -f "$driver" ]]; then export VK_DRIVER_FILES="$driver"; break; fi
     done
 fi
+if [[ ${1:-} == --mirror ]]; then
+    command -v ffmpeg >/dev/null || { echo 'The mirror test requires ffmpeg.' >&2; exit 2; }
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/no-bus" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$scratch/no-bus"
+    ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=size=640x360:rate=15:duration=3 \
+        -an -c:v mpeg4 -threads 1 -q:v 3 "$scratch/pattern.mp4"
+    # Both windows must share the same QML engine and private Wayland display.
+    cat > "$scratch/host.qml" <<'QML'
+import QtQuick
+import "ui" as Frame
+QtObject {
+    component ScreenWindow: Window {
+        id: win
+        required property string connector
+        property int sharedFrames: 0
+        property int separateFrames: 0
+        visible: true
+        Frame.Display {
+            id: display
+            anchors.fill: parent
+            connector: win.connector
+        }
+        property Connections stats: Connections {
+            target: display.view?.surface ?? null
+            function onDamaged() {
+                const view = display.view
+                if (!view.visible || !view.surface?.hasContent)
+                    return
+                const size = view.surface.bufferSize
+                if (view.x !== 0 || view.y !== 0 || view.width !== win.width || view.height !== win.height) {
+                    console.error("View does not fill", win.connector, view.x, view.y, view.width, view.height)
+                    Qt.exit(1)
+                    return
+                }
+                console.log("mirror-frame", win.connector, size.width, size.height)
+                // Change the aspect ratio and restore it. Both transitions must
+                // keep the existing windows painting with the right buffer sizes.
+                if (win.connector === "DP-1") {
+                    if (size.width === 640 && size.height === 360) {
+                        if (++win.sharedFrames === 10)
+                            Qt.callLater(() => win.height = 200)
+                        if (win.separateFrames >= 5)
+                            console.log("mirroring-restored")
+                    } else if (size.width === 320 && size.height === 200) {
+                        if (++win.separateFrames === 5)
+                            Qt.callLater(() => win.height = 180)
+                    }
+                }
+            }
+        }
+    }
+    property ScreenWindow small: ScreenWindow { width: 320; height: 180; connector: "DP-1" }
+    property ScreenWindow large: ScreenWindow { width: 640; height: 360; connector: "DP-2" }
+    Component.onCompleted: console.log("host-ready")
+}
+QML
+    start_host "$scratch"
+    # No settings file or single-decode flag. This must work by default.
+    FRAME_LOG=frame_video=info "$tools" run-video "$scratch/pattern.mp4" \
+        --no-pause --no-tray --seconds 30 >"$worker_log" 2>&1 &
+    worker=$!
+    wait_for "$worker_log" 'Plasma: one decoder for 2 displays'
+    wait_for "$host_log" 'mirror-frame DP-1 640 360' 5
+    wait_for "$host_log" 'mirror-frame DP-2 640 360' 5
+    wait_for "$host_log" 'mirror-frame DP-1 320 200' 5
+    wait_for "$worker_log" 'Plasma: one decoder for 2 displays' 2
+    wait_for "$host_log" 'mirroring-restored' 5
+    kill -INT "$worker"
+    wait "$worker"
+    worker=
+    echo 'Plasma mirror test passed. Both views filled their windows and switched between shared and separate players.'
+    exit 0
+fi
+
 if [[ ${1:-} == --private-bus ]]; then
     manager=${FRAME_UI_BIN:-${CARGO_TARGET_DIR:-target}/debug/frame-ui}
     [[ -x "$manager" ]] || { echo "Build frame-ui first: $manager is missing" >&2; exit 2; }

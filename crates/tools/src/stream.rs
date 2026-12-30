@@ -313,7 +313,7 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
         stream_include_audio: effective_include_audio,
         composition_size: None,
         #[cfg(target_os = "linux")]
-        plasma_shm: None,
+        plasma_shm: Vec::new(),
     };
 
     let load_opts = StreamLoadOptions {

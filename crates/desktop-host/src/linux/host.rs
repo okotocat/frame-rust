@@ -6,9 +6,9 @@
 //! each first configure. [`DesktopHost::poll_events`] dispatches Wayland events, diffs the
 //! outputs against the host's own output-derived monitor cache (never against `window.monitor()`),
 //! maps the extension's cursor reports to snapshots, and reports `quit_requested` when a toplevel
-//! was closed or the connection died. [`DesktopHost::wait_for_events`] waits in short sleeps with
-//! non-blocking reads, never blocking on the shared socket, so it cannot starve the Vulkan
-//! presenter that reads the same `wl_display`.
+//! was closed or the connection died. [`DesktopHost::wait_for_events`] uses non-blocking reads
+//! so it cannot starve the Vulkan presenter that reads the same `wl_display`. On Plasma's
+//! shared-memory display it wakes on socket activity to recycle released buffers promptly.
 //! Pause states come from cached window state (GNOME extension or foreign toplevels), logind and
 //! UPower, evaluated by the shared [`evaluate_pause_states`].
 
@@ -308,22 +308,28 @@ impl DesktopHost {
     /// Returns immediately when events are already queued. Arrived data is read into the queue
     /// and dispatched by the next [`Self::poll_events`].
     ///
-    /// The wait never blocks on the shared socket. The Vulkan WSI (Mesa) reads the same
+    /// The Vulkan WSI (Mesa) reads the same
     /// `wl_display` from its own threads to receive presentation feedback and buffer releases, and
     /// a host thread that polls the socket and then takes a read guard contends with them: the
     /// swapchain's acquire then times out about once per second and the frame rate collapses.
-    /// So the wait sleeps in short slices and, after each one, only does a non-blocking read.
+    /// So GPU presentation uses short sleeps and non-blocking reads. Plasma's shared-memory
+    /// path polls for buffer releases alongside pause commands without holding a read guard.
     pub fn wait_for_events(&self, timeout_ms: u32) {
         if let Err(err) = self.conn.flush() {
             tracing::warn!(error = %err, "flushing the Wayland connection failed");
         }
         let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+        let plasma_shm = self.backend.kind() == BackendKind::Plasma
+            && !self.state.gpu_buffers
+            && self.state.shm.is_some();
         loop {
             if self.system.pending() || self.backend.window_state_pending() {
                 return;
             }
             // Errors resurface in the next dispatch, which reports them as `quit_requested`.
-            let _ = wait_and_read(&self.conn, &self.queue, Some(Duration::ZERO));
+            if wait_and_read(&self.conn, &self.queue, Some(Duration::ZERO)).is_err() && plasma_shm {
+                return;
+            }
             // `prepare_read` fails exactly when events are already queued for the host.
             if self.queue.prepare_read().is_none() || self.state.toplevels.pending() {
                 return;
@@ -333,7 +339,20 @@ impl DesktopHost {
                 return;
             }
             let slice = remaining.min(WAIT_SLICE);
-            if let Some(pipe) = &self.pause_pipe {
+            if plasma_shm {
+                // SCTK recycles wl_shm slots during the read above. A release alone
+                // needs no full host dispatch, so go straight back to that read.
+                let (display, pause) = poll_plasma_inputs(
+                    self.conn.backend().poll_fd(),
+                    self.pause_pipe.as_ref().map(AsFd::as_fd),
+                    slice,
+                );
+                if !pause.is_empty()
+                    || display.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
+                {
+                    return;
+                }
+            } else if let Some(pipe) = &self.pause_pipe {
                 if wait_readable(pipe.as_fd(), Some(slice)) {
                     return;
                 }
@@ -925,14 +944,32 @@ fn quit_requested(close_flags: impl IntoIterator<Item = bool>, connection_dead: 
     connection_dead || close_flags.into_iter().any(|closed| closed)
 }
 
+/// Polls the private display and the optional supervisor pipe in a single wait.
+fn poll_plasma_inputs(
+    display: BorrowedFd<'_>,
+    pause: Option<BorrowedFd<'_>>,
+    timeout: Duration,
+) -> (PollFlags, PollFlags) {
+    let mut fds = [
+        PollFd::from_borrowed_fd(display, PollFlags::IN),
+        PollFd::from_borrowed_fd(pause.unwrap_or(display), PollFlags::IN),
+    ];
+    let count = if pause.is_some() { 2 } else { 1 };
+    poll_inputs(&mut fds[..count], Some(timeout));
+    (fds[0].revents(), fds[1].revents())
+}
+
 /// Polls `fd` for readability; `None` waits forever. Interruptions count as "not ready".
 fn wait_readable(fd: BorrowedFd<'_>, timeout: Option<Duration>) -> bool {
+    poll_inputs(&mut [PollFd::new(&fd, PollFlags::IN)], timeout)
+}
+
+fn poll_inputs(fds: &mut [PollFd<'_>], timeout: Option<Duration>) -> bool {
     let timespec = timeout.map(|d| Timespec {
         tv_sec: i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
         tv_nsec: d.subsec_nanos().into(),
     });
-    let mut fds = [PollFd::new(&fd, PollFlags::IN)];
-    matches!(poll(&mut fds, timespec.as_ref()), Ok(n) if n > 0)
+    matches!(poll(fds, timespec.as_ref()), Ok(n) if n > 0)
 }
 
 /// Waits up to `timeout` for socket data and reads it into the queue (no handlers run).
@@ -1026,6 +1063,31 @@ fn wait_configured(
 mod tests {
     use super::*;
     use crate::{DesktopHostError, PixelRect};
+
+    #[test]
+    fn plasma_wait_observes_releases_and_pause_commands_independently() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+
+        let (mut display, mut compositor) = UnixStream::pair().unwrap();
+        let (pipe, mut supervisor) = UnixStream::pair().unwrap();
+        let poll = |display: &UnixStream, pipe: Option<&UnixStream>| {
+            poll_plasma_inputs(display.as_fd(), pipe.map(AsFd::as_fd), Duration::ZERO)
+        };
+        let idle = PollFlags::empty();
+        assert_eq!(poll(&display, Some(&pipe)), (idle, idle));
+        compositor.write_all(&[1]).unwrap();
+        assert_eq!(poll(&display, None), (PollFlags::IN, idle));
+        assert_eq!(poll(&display, Some(&pipe)), (PollFlags::IN, idle));
+        supervisor.write_all(&[1]).unwrap();
+        assert_eq!(poll(&display, Some(&pipe)), (PollFlags::IN, PollFlags::IN));
+        display.read_exact(&mut [0]).unwrap();
+        assert_eq!(poll(&display, Some(&pipe)), (idle, PollFlags::IN));
+        drop(supervisor);
+        assert!(poll(&display, Some(&pipe)).1.contains(PollFlags::HUP));
+        drop(compositor);
+        assert!(poll(&display, None).0.contains(PollFlags::HUP));
+    }
 
     #[test]
     fn missing_extension_stops_the_host_before_any_wayland_work() {

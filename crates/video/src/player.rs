@@ -159,10 +159,7 @@ pub struct VideoPlayerConfig {
     pub composition_size: Option<(u32, u32)>,
     /// Nested Plasma compositor with shared-memory-only presentation.
     #[cfg(target_os = "linux")]
-    pub plasma_shm: Option<(
-        wayland_client::protocol::wl_surface::WlSurface,
-        wayland_client::protocol::wl_shm::WlShm,
-    )>,
+    pub plasma_shm: Vec<crate::linux::ShmTarget>,
 }
 
 /// Returns the `libmpv` video filter (`vf`) string for requested horizontal/vertical flip (#93).
@@ -227,7 +224,7 @@ impl Default for VideoPlayerConfig {
             stream_include_audio: false,
             composition_size: None,
             #[cfg(target_os = "linux")]
-            plasma_shm: None,
+            plasma_shm: Vec::new(),
         }
     }
 }
@@ -263,6 +260,24 @@ pub struct VideoPlaybackStats {
     pub video_codec: Option<String>,
 }
 
+/// Sample only active playback, ignoring shader warm-up, seeks and counter resets.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct PlasmaScaling {
+    previous_drops: Option<i64>,
+}
+
+#[cfg(target_os = "linux")]
+impl PlasmaScaling {
+    fn falling_behind(&mut self, drops: Option<i64>) -> bool {
+        // Four missed frames in a half-second interval is visible even at 60 fps.
+        let previous = std::mem::replace(&mut self.previous_drops, drops);
+        previous
+            .zip(drops)
+            .is_some_and(|(a, b)| b.saturating_sub(a) >= 4)
+    }
+}
+
 /// One hardware-accelerated `libmpv` video player attached to a monitor's embedded `HWND`.
 ///
 /// On Linux the player draws from its own thread into the Wayland window it was attached to
@@ -273,6 +288,8 @@ pub struct VideoPlayer {
     // thread, freeing the mpv render context) happens before the mpv core is destroyed.
     #[cfg(target_os = "linux")]
     render: Option<crate::linux::RenderThread>,
+    #[cfg(target_os = "linux")]
+    plasma_scaling: Option<PlasmaScaling>,
     handle: MpvHandle,
     paused: bool,
     muted: bool,
@@ -401,6 +418,9 @@ impl VideoPlayer {
                 unsafe { crate::linux::attach(lib, window, width, height, &config) }?;
             Ok(Self {
                 render: Some(render),
+                plasma_scaling: (!config.plasma_shm.is_empty()
+                    && config.scaling_quality == VideoScalingQuality::High)
+                    .then(PlasmaScaling::default),
                 handle,
                 paused: false,
                 muted: config.muted,
@@ -935,6 +955,29 @@ impl VideoPlayer {
         Ok(())
     }
 
+    /// Called by the wallpaper worker at its half-second pause check. When the
+    /// high-quality filters cannot keep up with Plasma readback, change the live
+    /// filters once without resizing, reloading the video or changing the preset.
+    #[cfg(target_os = "linux")]
+    pub fn check_plasma_scaling(&mut self) -> Result<()> {
+        let Some(watch) = &mut self.plasma_scaling else {
+            return Ok(());
+        };
+        let drops = if self.paused {
+            None
+        } else {
+            self.handle.get_property_i64(DROPPED_FRAMES_PROPERTY)
+        };
+        if watch.falling_behind(drops) {
+            self.plasma_scaling = None;
+            for &(name, value) in VideoScalingQuality::Fast.mpv_scaling_options() {
+                self.handle.set_property_string(name, value)?;
+            }
+            tracing::info!("Plasma video is dropping frames, switched to bilinear scaling");
+        }
+        Ok(())
+    }
+
     /// Updates the live aspect-ratio scaling mode (`fill`, `fit`, `stretch`, `center`).
     pub fn set_scale_mode(&mut self, mode: VideoScaleMode) -> Result<()> {
         if self.scale_mode == mode {
@@ -1157,6 +1200,16 @@ mod tests {
             Some(MpvRenderBackend::SoftwareFallback)
         );
         assert_eq!(MpvRenderBackend::parse("unknown"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn plasma_scaling_reacts_to_bursts_during_playback_only() {
+        let mut watch = PlasmaScaling::default();
+        for drops in [Some(18), Some(19), None, Some(28), Some(0), Some(3)] {
+            assert!(!watch.falling_behind(drops));
+        }
+        assert!(watch.falling_behind(Some(7)));
     }
 
     #[test]

@@ -273,11 +273,14 @@ impl EglWindow {
         wl_surface: *mut c_void,
         width: u32,
         height: u32,
-        target: Option<Target>,
+        targets: Vec<Target>,
     ) -> Result<Self> {
-        if let Some(target) = target {
-            match Self::offscreen(target, width.max(1), height.max(1)) {
+        if !targets.is_empty() {
+            let mirrored = targets.len() > 1;
+            match Self::offscreen(targets, width.max(1), height.max(1)) {
                 Ok(window) => return Ok(window),
+                // Wayland EGL can present to only one surface. Let the caller split the players.
+                Err(err) if mirrored => return Err(err),
                 Err(err) => {
                     tracing::warn!(%err, "offscreen GPU rendering unavailable, falling back to Wayland EGL")
                 }
@@ -360,7 +363,7 @@ impl EglWindow {
 
     // Qt's nested display only exposes wl_shm on some drivers. Creating
     // Wayland EGL on it would force the entire mpv renderer onto llvmpipe.
-    fn offscreen(target: Target, width: u32, height: u32) -> Result<Self> {
+    fn offscreen(targets: Vec<Target>, width: u32, height: u32) -> Result<Self> {
         // SAFETY: Null selects the surfaceless platform's default device.
         let shared = unsafe { SharedDisplay::acquire(std::ptr::null_mut()) }?;
         let egl = &shared.egl;
@@ -387,7 +390,7 @@ impl EglWindow {
             )
             .map_err(egl_error)?
             .ok_or(VideoError::Unsupported("EGL pbuffer"))?;
-        let presenter = Box::new(Presenter::new(target, width, height, egl)?);
+        let presenter = Box::new(Presenter::new(targets, width, height, egl)?);
         let surface = pbuffer(&shared, config, width, height)?;
         let context = egl
             .create_context(
@@ -472,7 +475,7 @@ impl EglWindow {
             }
             Presentation::Offscreen { config, presenter } => {
                 let shared = &self.shared;
-                let next = Presenter::new(presenter.target(), width, height, &shared.egl)?;
+                let next = Presenter::new(presenter.targets(), width, height, &shared.egl)?;
                 let surface = pbuffer(shared, *config, width, height)?;
                 shared
                     .egl
