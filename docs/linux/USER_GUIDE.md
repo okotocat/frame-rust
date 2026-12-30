@@ -137,11 +137,16 @@ Plasma wallpaper plugin so that icons stay visible and Plasma handles desktop cl
    **Frame** as the wallpaper type and apply. Click **Open Frame** to choose a wallpaper.
    The button uses the installed Frame application menu entry. If you installed only the
    plugin from source, launch `frame-ui` from your build directory instead.
-4. To switch back, choose your previous wallpaper type in Plasma. Restart the wallpaper
-   worker if you restart Plasma or reselect Frame.
+4. To switch back, choose your previous wallpaper type in Plasma. With the manager running,
+   this fork automatically restores saved wallpapers when you select Frame again or restart
+   Plasma. **Stop** and **Pause** still take precedence. Manual pause keeps the last frame
+   on screen while the plugin stays connected. The worker remains in memory.
+5. The desktop context menu also offers **Open Frame** when the application entry and
+   Plasma 5 Support module are available. Otherwise, use the application launcher.
 
-The plugin uses a private Wayland display. If it is unavailable, the worker stops before
-creating any windows.
+The plugin uses a private Wayland display. The manager waits for that display at login
+and shows setup instructions while it is missing. A standalone worker exits if it cannot
+connect. No ordinary window is placed above the desktop icons.
 
 With **Smooth transition** enabled in Frame's settings, the Plasma plugin keeps the
 last frame of the previous wallpaper while the new one fades in over 700 ms. Each

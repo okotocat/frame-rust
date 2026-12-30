@@ -1,18 +1,18 @@
-# VCS package tracking the upstream default branch.
+# VCS package tracking the KDE Plasma fork.
 pkgname=frame-rust-git
-pkgver=3.1.0.r708.g8eedb7be63a9
+pkgver=3.7.0.r1083.g7d3e55336722
 pkgrel=1
-pkgdesc='Animated desktop wallpapers for Wayland (experimental)'
+pkgdesc='Animated desktop wallpapers for KDE Plasma 6 on Wayland'
 arch=('x86_64')
-url='https://github.com/aliumutidiz/frame-rust'
+url='https://github.com/okotocat/frame-rust'
 license=('GPL-3.0-only')
 depends=('alsa-lib' 'bubblewrap' 'ca-certificates' 'cairo' 'gdk-pixbuf2' 'glib2'
          'glibc' 'gtk3' 'gtk-layer-shell' 'hicolor-icon-theme' 'libgcc' 'libglvnd'
-         'libpulse' 'libsoup3' 'mpv' 'pango' 'ttf-dejavu' 'vulkan-driver'
+         'libpulse' 'libsoup3' 'mpv' 'pango' 'qt6-wayland' 'ttf-dejavu' 'vulkan-driver'
          'vulkan-icd-loader' 'wayland' 'webkit2gtk-4.1' 'xdg-dbus-proxy' 'xdg-utils')
 makedepends=('git' 'imagemagick' 'rust')
 optdepends=('ffmpeg: merge YouTube video and audio tracks'
-            'qt6-wayland: Plasma wallpaper compositor'
+            'plasma5support: launch the manager from the Plasma desktop menu'
             'yt-dlp: YouTube wallpapers'
             'gst-plugins-good: media playback in web wallpapers'
             'gst-plugins-bad: additional web wallpaper codecs'

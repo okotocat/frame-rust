@@ -1,3 +1,69 @@
+# Frame для KDE Plasma 6 на Wayland
+
+Форк [frame-rust](https://github.com/aliumutidiz/frame-rust) с живыми обоями для Plasma.
+Плагин выводит изображение под значками и виджетами рабочего стола. Поддерживаются
+видео, изображения, веб-обои, Live2D и совместимые сцены Wallpaper Engine.
+
+- При входе в систему менеджер ждёт запуска плагина. Если перезапустить Plasma или
+  снова выбрать Frame, обои восстановятся, пока менеджер работает.
+- При подключении и отключении мониторов менеджер сверяет экраны KWin с теми,
+  где выбран Frame. Назначения сохраняются для следующего подключения.
+- На паузе последний кадр остаётся видимым. Процесс остаётся в памяти.
+  Включено [исправление Kenraaliskuutteri](https://github.com/aliumutidiz/frame-rust/pull/340).
+- В контекстном меню рабочего стола доступен пункт **Open Frame**. Для него нужны
+  запись приложения в меню и модуль Plasma 5 Support.
+
+## Установка на Arch Linux
+
+В сеансе Plasma 6 Wayland с установленными `git` и `base-devel` выполните
+
+```sh
+git clone https://github.com/okotocat/frame-rust.git
+cd frame-rust/linux/packaging/arch
+makepkg -si
+```
+
+Этот рецепт собирает текущую ветку `main` форка. Готовые пакеты из релизов исходного
+проекта содержат исходную версию Frame. Для других дистрибутивов см.
+[сборку из исходников](docs/linux.md) и [установку плагина](docs/linux/USER_GUIDE.md#kde-plasma-6).
+
+1. Щёлкните правой кнопкой по рабочему столу и откройте **Рабочий стол и обои**.
+2. Выберите тип обоев **Frame** и нажмите **Применить**. Повторите на нужных мониторах.
+3. Откройте **frame-rust** в меню приложений и выберите обои. Для запуска при входе
+   включите соответствующую настройку в менеджере.
+
+Чтобы вернуть прежнее оформление, выберите предыдущий тип обоев в Plasma.
+Для диагностики после применения Frame запустите `frame-tools probe-desktop`.
+Ограничения Linux и рекомендации для NVIDIA описаны в
+[руководстве](docs/linux/TROUBLESHOOTING.md).
+
+<details>
+<summary>Проверка из исходников без изменения текущего рабочего стола</summary>
+
+Из корня репозитория запустите команды ниже. Нужны зависимости сборки, Qt 6 с
+`qml6`, Qt Wayland Compositor, Vulkan и `dbus-run-session`. Путь к QML можно
+задать переменной `QML6`.
+
+```sh
+cargo build --locked -p frame-ui -p frame-tools
+linux/scripts/test-plasma.sh
+linux/scripts/test-plasma.sh --manager
+```
+
+Первый тест проверяет, что на паузе отрисовка прекращается, а кадр остаётся на экране.
+Второй запускает менеджер в отдельном сеансе D-Bus и проверяет поздний запуск плагина,
+восстановление после перезапуска и флаг `--no-resume`.
+
+</details>
+
+---
+
+## Upstream project and downloads
+
+The overview, benchmarks and download links below refer to
+[aliumutidiz/frame-rust](https://github.com/aliumutidiz/frame-rust). For this fork’s
+KDE build, follow the instructions above.
+
 <p align="center">
   <a href="https://github.com/aliumutidiz/frame-rust/releases/latest"><img src="docs/assets/hero.webp" alt="Six desktops, one after another: an enchanted forest with glass widgets, a cafe at night with a nixie clock, a field of red flowers with paper scenes, a cable car over city lights, a blue night with thin white lines, and a cat at a window" width="100%" /></a>
 </p>

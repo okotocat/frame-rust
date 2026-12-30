@@ -1,11 +1,12 @@
 # Arch Linux package
 
-The `frame-rust-git` package installs the manager and wallpaper worker on x86_64
-Arch Linux. New releases built by the Arch workflow include a prebuilt package.
-The VCS recipe builds from the current upstream commit and is intended for
-future AUR submission.
+This fork’s `frame-rust-git` recipe builds the manager, worker and wallpaper plugin
+from [okotocat/frame-rust](https://github.com/okotocat/frame-rust) and pulls in
+`qt6-wayland`. Use the [source build](#build-and-install-from-source) below for the
+KDE changes. After installation, select **Frame** under **Desktop and Wallpaper**
+on each target screen and launch **frame-rust**.
 
-## Install a release package
+## Install an upstream release without the fork changes
 
 Download `frame-rust-git-*-x86_64.pkg.tar.zst` and `SHA256SUMS-arch.txt` from the
 same [GitHub release](https://github.com/aliumutidiz/frame-rust/releases) into an
@@ -43,7 +44,7 @@ SRCDEST="$build_dir" makepkg --holdver -s
 ```
 
 The local mirror and `--holdver` keep the source at your checked-out commit.
-For regular builds from upstream, copy the recipe into an empty directory and
+For regular builds from this fork, copy the recipe into an empty directory and
 run `makepkg -s` without creating a mirror.
 `makepkg` updates the Git-based package version automatically, and Cargo uses
 the committed lockfile. `-s` installs missing dependencies when authorized.
