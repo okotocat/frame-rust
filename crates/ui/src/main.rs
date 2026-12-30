@@ -93,6 +93,17 @@ fn run_update_mode() -> bool {
 }
 
 fn main() {
+    // GtkFileChooserNative otherwise uses GTK's own file and folder dialogs.
+    // Ask the desktop portal to provide Plasma's chooser, including at login.
+    #[cfg(target_os = "linux")]
+    if frame_desktop_host::DesktopHost::is_plasma_session()
+        && std::env::var_os("GTK_USE_PORTAL").is_none()
+    {
+        // SAFETY: this is the first operation in main, before GTK or any
+        // background threads can read the process environment.
+        unsafe { std::env::set_var("GTK_USE_PORTAL", "1") };
+    }
+
     // First of all: the helper must not touch the window, the tray or the running instance.
     #[cfg(windows)]
     if run_update_mode() {

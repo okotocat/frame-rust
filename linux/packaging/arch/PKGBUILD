@@ -9,15 +9,14 @@ license=('GPL-3.0-only')
 depends=('alsa-lib' 'bubblewrap' 'ca-certificates' 'cairo' 'gdk-pixbuf2' 'glib2'
          'glibc' 'gtk3' 'gtk-layer-shell' 'hicolor-icon-theme' 'libgcc' 'libglvnd'
          'libpulse' 'libsoup3' 'mpv' 'pango' 'qt6-wayland' 'ttf-dejavu' 'vulkan-driver'
-         'vulkan-icd-loader' 'wayland' 'webkit2gtk-4.1' 'xdg-dbus-proxy' 'xdg-utils')
+         'vulkan-icd-loader' 'wayland' 'webkit2gtk-4.1' 'xdg-dbus-proxy' 'xdg-desktop-portal-kde' 'xdg-utils')
 makedepends=('git' 'imagemagick' 'rust')
 optdepends=('ffmpeg: merge YouTube video and audio tracks'
             'plasma5support: launch the manager from the Plasma desktop menu'
             'yt-dlp: YouTube wallpapers'
             'gst-plugins-good: media playback in web wallpapers'
             'gst-plugins-bad: additional web wallpaper codecs'
-            'gst-libav: additional web wallpaper codecs'
-            'xdg-desktop-portal: global shortcuts on supported desktops')
+            'gst-libav: additional web wallpaper codecs')
 provides=('frame-rust')
 conflicts=('frame-rust')
 # Cargo already strips the release binaries and uses thin LTO. GCC LTO objects

@@ -50,9 +50,13 @@ pub(crate) fn open_uri(uri: &str) -> Result<(), String> {
     spawn_reaped("xdg-open", OsStr::new(validate_uri(uri)?))
 }
 
-/// Opens GNOME Settings on its Displays panel.
+/// Opens the current desktop's display settings.
 pub(crate) fn open_display_settings() -> Result<(), String> {
-    spawn_reaped("gnome-control-center", OsStr::new("display"))
+    if frame_desktop_host::DesktopHost::is_plasma_session() {
+        spawn_reaped("systemsettings", OsStr::new("kcm_kscreen"))
+    } else {
+        spawn_reaped("gnome-control-center", OsStr::new("display"))
+    }
 }
 
 /// Percent-encodes an absolute path, byte for byte, into a `file://` URI.
