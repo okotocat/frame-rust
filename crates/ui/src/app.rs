@@ -900,7 +900,16 @@ impl UiApp {
         #[cfg(target_os = "linux")]
         crate::linux::monitors::watch();
 
-        if app.config.auto_resume {
+        // The first Plasma output event starts the saved assignments once the
+        // plugin is actually serving a display. Respect --no-resume even then.
+        #[cfg(target_os = "linux")]
+        let wait_for_plugin = app.plasma_outputs().is_some();
+        #[cfg(not(target_os = "linux"))]
+        let wait_for_plugin = false;
+        if wait_for_plugin && !app.config.auto_resume {
+            app.supervisor.stop();
+        }
+        if app.config.auto_resume && !wait_for_plugin {
             let had_assignments = !app.settings.monitors.is_empty();
             let resumed_ok = app.try_auto_resume();
             tracing::info!(
@@ -1371,8 +1380,6 @@ impl UiApp {
 
             #[cfg(target_os = "linux")]
             self.follow_setup();
-            #[cfg(target_os = "linux")]
-            self.follow_monitors();
 
             // 7. Poll background wallpaper worker liveness + periodic RAM telemetry while visible.
             // While trying, `tick_trial` polls: a failure there goes back instead of
@@ -1482,6 +1489,8 @@ impl UiApp {
             }
 
             // Poll worker exits before restoring a display that just returned.
+            #[cfg(target_os = "linux")]
+            self.follow_monitors();
             #[cfg(windows)]
             self.follow_windows_displays(&mut displays);
 
@@ -1564,6 +1573,11 @@ impl UiApp {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    fn plasma_outputs(&self) -> Option<BTreeSet<String>> {
+        self.setup.as_ref()?.plasma_outputs()
+    }
+
     /// Applies the wallpaper that was waiting for the extension and updates the notice.
     #[cfg(target_os = "linux")]
     fn follow_setup(&mut self) {
@@ -1577,6 +1591,16 @@ impl UiApp {
         };
         use crate::linux::setup::SetupState;
         let reworded = self.reword_setup_failure(notice.state);
+        if self.plasma_outputs().is_some() {
+            // A plugin can disappear or return on just one screen. Reconcile
+            // after the old workers have exited, without touching saved choices.
+            self.monitors_due = Some(Instant::now() + Duration::from_millis(500));
+            self.monitors_shown = false;
+            if let Some(session) = &self.session {
+                session.push_setup(notice);
+            }
+            return;
+        }
         // Without the extension a running wallpaper is an ordinary fullscreen window covering
         // the desktop, so stop it until the extension is back.
         let unloaded = matches!(
@@ -1619,6 +1643,7 @@ impl UiApp {
         let error = self.supervisor.last_error()?;
         let from_extension = error
             .contains(&frame_desktop_host::DesktopHostError::GnomeExtensionMissing.to_string())
+            || (self.plasma_outputs().is_some() && crate::linux::setup::plasma_unavailable(error))
             || self.setup_failure.as_deref() == Some(error);
         if !from_extension {
             return None;
@@ -1659,6 +1684,14 @@ impl UiApp {
         if !failed {
             return false;
         }
+        if let Some(outputs) = self.plasma_outputs() {
+            // The worker can report a lost connection before our watcher.
+            // A missing plugin isn't evidence that the wallpaper is broken.
+            let error = self.supervisor.last_error().unwrap_or_default();
+            if outputs.is_empty() || crate::linux::setup::plasma_unavailable(error) {
+                return true;
+            }
+        }
         if self
             .setup
             .as_ref()
@@ -1692,6 +1725,9 @@ impl UiApp {
         if self.monitors_due.is_none_or(|due| Instant::now() < due) {
             return;
         }
+        if self.trying() {
+            return;
+        }
         if self.supervisor.is_paused() {
             // The workers follow after the pause; the display map updates now.
             if !std::mem::replace(&mut self.monitors_shown, true) {
@@ -1710,6 +1746,12 @@ impl UiApp {
                 self.settings.resolved_default_monitor(),
                 &connected,
             );
+            if let Some(outputs) = self.plasma_outputs() {
+                self.supervisor.forget_exited();
+                desired.retain(|key, _| {
+                    !outputs.is_empty() && (key == "default" || outputs.contains(key))
+                });
+            }
             if let Some(shared) = self.supervisor.shared_wallpaper()
                 && !desired.is_empty()
             {

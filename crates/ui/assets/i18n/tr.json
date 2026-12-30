@@ -826,6 +826,7 @@
   "setup.outdated": "frame-rust güncellendi. Yeni GNOME uzantısını yüklemek için oturumu kapatıp yeniden açın. O zamana kadar pencereler ve kilit ekranı duvar kağıtlarını duraklatmaz.",
   "setup.disabled": "frame-rust GNOME uzantısı kapalı.",
   "setup.allDisabled": "Tüm GNOME uzantıları kapalı. Duvar kağıtlarını göstermek için Uzantılar uygulamasından açın.",
+  "setup.plasmaInactive": "Plasma’da Masaüstü ve Duvar Kâğıdı ayarlarını açın, kullanmak istediğiniz her ekranda Frame’i seçin ve Uygula’ya tıklayın.",
   "setup.unsupported": "frame-rust GNOME uzantısı bu GNOME sürümünü desteklemiyor.",
   "setup.error": "GNOME, frame-rust uzantısını yükleyemedi. Ayrıntılar için Uzantılar uygulamasına bakın.",
   "setup.enableFailed": "Etkinleştirme başarısız oldu.",

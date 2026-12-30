@@ -770,6 +770,7 @@
   "setup.outdated": "frame-rust 已更新。请注销并重新登录以加载新的 GNOME 扩展。在此之前，窗口和锁屏不会暂停壁纸。",
   "setup.disabled": "frame-rust GNOME 扩展已关闭。",
   "setup.allDisabled": "所有 GNOME 扩展均已关闭。请在“扩展”应用中开启以显示壁纸。",
+  "setup.plasmaInactive": "在 Plasma 中打开“桌面和壁纸”，在每个要使用的显示器上选择 Frame，然后点击“应用”。",
   "setup.unsupported": "frame-rust GNOME 扩展不支持当前的 GNOME 版本。",
   "setup.error": "GNOME 无法加载 frame-rust 扩展。请在“扩展”应用中查看详情。",
   "setup.enableFailed": "启用失败。",

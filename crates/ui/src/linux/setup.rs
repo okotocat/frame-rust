@@ -1,14 +1,16 @@
-//! First-run setup state of the GNOME Shell extension, read from `org.gnome.Shell.Extensions`
+//! First-run setup and recovery for the Plasma wallpaper plugin and GNOME Shell.
+//! The Plasma plugin advertises its outputs over private Wayland. GNOME reports via `org.gnome.Shell.Extensions`
 //! (`GetExtensionInfo`, `EnableExtension`, `UserExtensionsEnabled`) and the version of the
 //! `io.github.frame_rust.Wallpaper1` service, plus the bookkeeping that keeps a wallpaper
 //! assignment waiting for the extension and rolls back one that failed for another reason.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use frame_desktop_host::DesktopHost;
 use frame_scene::MonitorWallpaperAssignment;
 use serde::Serialize;
 use zbus::blocking::Connection;
@@ -40,6 +42,8 @@ pub(crate) enum SetupState {
     Outdated,
     /// Enabled but not yet serving; no notice, and not ready for a wallpaper either.
     Starting,
+    /// No screen is advertising a working Frame wallpaper plugin.
+    PlasmaInactive,
     /// The extension files are not installed.
     NotInstalled,
     /// Installed, but the running shell has not loaded this version yet.
@@ -95,6 +99,10 @@ pub(crate) const fn failure_text(state: SetupState) -> Option<(&'static str, &'s
         SetupState::Starting => (
             "setup.failStarting",
             "The frame-rust GNOME extension is still starting. The wallpaper will show when it is ready.",
+        ),
+        SetupState::PlasmaInactive => (
+            "setup.plasmaInactive",
+            "In Plasma, open Desktop and Wallpaper, select Frame on each display you want to use, then click Apply.",
         ),
         SetupState::NotInstalled => (
             "setup.notInstalled",
@@ -251,6 +259,9 @@ fn enable(connection: &Connection) -> bool {
 #[derive(Debug)]
 struct Shared {
     notice: SetupNotice,
+    // None on GNOME. On Plasma this is independent of the physical outputs
+    // because a user can choose a different wallpaper plugin on each display.
+    plasma_outputs: Option<BTreeSet<String>>,
     changed: bool,
 }
 
@@ -262,6 +273,43 @@ fn publish(shared: &Mutex<Shared>, notice: SetupNotice) {
         shared.changed = true;
         drop(shared);
         crate::window::wake_main_loop();
+    }
+}
+
+/// Worker diagnostics from `connect_plasma` or a closed private Wayland display.
+pub(crate) fn plasma_unavailable(error: &str) -> bool {
+    error.contains("lost connection to the compositor")
+        || error.contains("Frame Plasma wallpaper plugin")
+        || error.contains("Plasma wallpaper compositor did not respond")
+        || error.contains(&frame_desktop_host::DesktopHostError::NoMonitorsFound.to_string())
+}
+
+fn publish_plasma(shared: &Mutex<Shared>, outputs: BTreeSet<String>) {
+    let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
+    if shared.plasma_outputs.as_ref() == Some(&outputs) {
+        return;
+    }
+    tracing::info!(?outputs, "Plasma wallpaper outputs changed");
+    shared.notice.state = if outputs.is_empty() {
+        SetupState::PlasmaInactive
+    } else {
+        SetupState::Ready
+    };
+    shared.plasma_outputs = Some(outputs);
+    shared.changed = true;
+    drop(shared);
+    crate::window::wake_main_loop();
+}
+
+// Sleep between discovery attempts only while the plugin is missing. Once it
+// appears, keep a Wayland connection open and block on its output events.
+fn watch_plasma(shared: &Mutex<Shared>, stop: &Receiver<()>) {
+    loop {
+        let _ = DesktopHost::watch_plasma_outputs(|outputs| publish_plasma(shared, outputs));
+        publish_plasma(shared, BTreeSet::new());
+        if let Err(RecvTimeoutError::Disconnected) = stop.recv_timeout(POLL) {
+            break;
+        }
     }
 }
 
@@ -295,32 +343,44 @@ fn watch(shared: &Mutex<Shared>, enable_rx: &Receiver<()>) {
     }
 }
 
-/// Polls the setup state on a background thread and wakes the UI loop when it changes.
+/// Watches desktop setup on a background thread and wakes the UI loop when it changes.
 pub(crate) struct SetupWatcher {
     shared: Arc<Mutex<Shared>>,
     enable: Sender<()>,
 }
 
 impl SetupWatcher {
-    /// Starts watching on GNOME; `None` elsewhere (layer-shell desktops need no extension).
+    /// Watches Plasma and GNOME. Layer-shell desktops need no extension.
     pub(crate) fn start() -> Option<Self> {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-        if !desktop.split(':').any(|d| d.eq_ignore_ascii_case("gnome")) {
+        let plasma = DesktopHost::is_plasma_session();
+        if !plasma && !desktop.split(':').any(|d| d.eq_ignore_ascii_case("gnome")) {
             return None;
         }
         // Every D-Bus call happens on the watcher thread, so a stuck shell never delays startup.
         let shared = Arc::new(Mutex::new(Shared {
             notice: SetupNotice {
-                state: SetupState::Starting,
+                state: if plasma {
+                    SetupState::PlasmaInactive
+                } else {
+                    SetupState::Starting
+                },
                 enable_failed: false,
             },
+            plasma_outputs: plasma.then(BTreeSet::new),
             changed: false,
         }));
         let (enable_tx, enable_rx) = mpsc::channel::<()>();
         let worker = Arc::clone(&shared);
         std::thread::Builder::new()
             .name("frame-setup".into())
-            .spawn(move || watch(&worker, &enable_rx))
+            .spawn(move || {
+                if plasma {
+                    watch_plasma(&worker, &enable_rx);
+                } else {
+                    watch(&worker, &enable_rx);
+                }
+            })
             .ok()?;
         Some(Self {
             shared,
@@ -333,6 +393,14 @@ impl SetupWatcher {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .notice
+    }
+
+    pub(crate) fn plasma_outputs(&self) -> Option<BTreeSet<String>> {
+        self.shared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .plasma_outputs
+            .clone()
     }
 
     /// Returns the notice once after each change.
@@ -392,6 +460,51 @@ impl AssignmentHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plasma_changes_include_individual_screens_and_ignore_repeated_events() {
+        let (enable, _) = mpsc::channel();
+        let watcher = SetupWatcher {
+            shared: Arc::new(Mutex::new(Shared {
+                notice: SetupNotice {
+                    state: SetupState::PlasmaInactive,
+                    enable_failed: false,
+                },
+                plasma_outputs: Some(BTreeSet::new()),
+                changed: false,
+            })),
+            enable,
+        };
+        let report = |names: &[&str]| {
+            publish_plasma(
+                &watcher.shared,
+                names.iter().map(|s| s.to_string()).collect(),
+            );
+            watcher.take_change().map(|notice| notice.state)
+        };
+        assert_eq!(report(&[]), None);
+        assert_eq!(report(&["DP-1"]), Some(SetupState::Ready));
+        assert_eq!(report(&["DP-1", "DP-2"]), Some(SetupState::Ready));
+        assert_eq!(report(&["DP-2", "DP-1"]), None);
+        assert_eq!(report(&["DP-2"]), Some(SetupState::Ready));
+        assert_eq!(
+            watcher.plasma_outputs(),
+            Some(BTreeSet::from(["DP-2".into()]))
+        );
+        assert_eq!(report(&[]), Some(SetupState::PlasmaInactive));
+        assert_eq!(report(&["DP-2"]), Some(SetupState::Ready));
+    }
+
+    #[test]
+    fn plasma_disconnects_do_not_blame_the_wallpaper() {
+        assert!(plasma_unavailable(
+            "Error: lost connection to the compositor"
+        ));
+        assert!(plasma_unavailable(
+            "Wayland error: install the Frame Plasma wallpaper plugin"
+        ));
+        assert!(!plasma_unavailable("unsupported image format"));
+    }
 
     #[test]
     fn classifies_every_setup_step() {
@@ -459,6 +572,7 @@ mod tests {
         assert_eq!(failure_text(Ready), None);
         for state in [
             Starting,
+            PlasmaInactive,
             NotInstalled,
             NeedsRelogin,
             Disabled,

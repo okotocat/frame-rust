@@ -5,10 +5,13 @@
 //! [`scale_120_for_output`] derives it from the current mode and the logical size that
 //! `xdg_output` reports. [`MonitorInfo`] stays in physical pixels, as on Windows.
 
+use std::collections::BTreeSet;
+
 use smithay_client_toolkit::output::OutputInfo;
+use wayland_client::EventQueue;
 
 use super::wayland::{self, WaylandState};
-use crate::{MonitorInfo, PixelRect, Result};
+use crate::{DesktopHost, DesktopHostError, MonitorInfo, PixelRect, Result};
 
 /// Scale denominator used by `wp_fractional_scale_v1`.
 const SCALE_UNIT: u64 = 120;
@@ -139,6 +142,65 @@ pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
     Ok(monitors_from_state(&state))
 }
 
+impl DesktopHost {
+    /// Blocks on a dedicated connection to the session compositor, reporting output
+    /// additions, removals and changes after initial enumeration. The manager can
+    /// use this even when no wallpaper is active on an output in Plasma.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DesktopHostError::Wayland`] if the connection fails or is lost.
+    pub fn watch_monitor_changes(mut on_change: impl FnMut()) -> Result<()> {
+        let (_conn, mut queue, mut state) = wayland::connect()?;
+        // Startup already resolves saved wallpapers against the initial displays.
+        state.take_outputs_dirty();
+        loop {
+            wait_for_output_change(&mut queue, &mut state)?;
+            on_change();
+        }
+    }
+
+    /// Reports the connectors served by the Plasma wallpaper plugin immediately
+    /// after connecting, then blocks until the plugin changes its outputs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the plugin is unavailable, the connection is lost or
+    /// the last output disappears. A new plugin may use a different display socket.
+    pub fn watch_plasma_outputs(mut on_change: impl FnMut(BTreeSet<String>)) -> Result<()> {
+        let (_conn, mut queue, mut state) = wayland::connect_plasma(None)?;
+        state.take_outputs_dirty();
+        loop {
+            let outputs = state.output_state();
+            let connectors: BTreeSet<_> = outputs
+                .outputs()
+                .filter_map(|output| outputs.info(&output))
+                .filter(|info| info.make == wayland::PLASMA_DISPLAY && !info.model.is_empty())
+                .map(|info| info.model)
+                .collect();
+            if connectors.is_empty() {
+                return Err(DesktopHostError::NoMonitorsFound);
+            }
+            on_change(connectors);
+            wait_for_output_change(&mut queue, &mut state)?;
+        }
+    }
+}
+
+fn wait_for_output_change(
+    queue: &mut EventQueue<WaylandState>,
+    state: &mut WaylandState,
+) -> Result<()> {
+    loop {
+        queue.blocking_dispatch(state).map_err(|err| {
+            DesktopHostError::Wayland(format!("monitor event dispatch failed: {err}"))
+        })?;
+        if state.take_outputs_dirty() {
+            return Ok(());
+        }
+    }
+}
+
 /// Maps every output the state knows about to a [`MonitorInfo`], in registry order.
 pub(crate) fn monitors_from_state(state: &WaylandState) -> Vec<MonitorInfo> {
     let output_state = state.output_state();
@@ -237,5 +299,29 @@ mod tests {
         for monitor in &monitors {
             println!("{monitor:?}");
         }
+    }
+
+    /// Run with `--ignored --nocapture`, then attach or remove an output when prompted.
+    #[test]
+    #[ignore = "needs a Wayland compositor and an output change"]
+    fn watch_live_output_changes() {
+        use std::sync::mpsc::{self, RecvTimeoutError};
+        use std::time::Duration;
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            DesktopHost::watch_monitor_changes(|| {
+                let _ = tx.send(());
+            })
+            .expect("watch session outputs");
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)),
+            Err(RecvTimeoutError::Timeout),
+            "initial enumeration must be silent"
+        );
+        println!("Attach or remove a display within 20 seconds");
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("no output change reported");
     }
 }

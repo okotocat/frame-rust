@@ -1,10 +1,11 @@
-//! Which workers to run while saved monitors are unplugged, and the Mutter
-//! `org.gnome.Mutter.DisplayConfig` `MonitorsChanged` signal that says when to look again.
+//! Which workers to run while saved monitors are unplugged, and how to notice changes
+//! through the session's Wayland outputs on Plasma or Mutter's MonitorsChanged signal.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use frame_desktop_host::DesktopHost;
 use zbus::blocking::{Connection, MessageIterator};
 
 const DISPLAY_CONFIG: &str = "org.gnome.Mutter.DisplayConfig";
@@ -70,7 +71,12 @@ pub(crate) fn plan_shared_worker(
     }
 }
 
-fn listen() -> zbus::Result<()> {
+fn report_change() {
+    CHANGED.store(true, Ordering::Release);
+    crate::window::wake_main_loop();
+}
+
+fn listen_mutter() -> zbus::Result<()> {
     let connection = Connection::session()?;
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
@@ -79,13 +85,12 @@ fn listen() -> zbus::Result<()> {
         .build();
     for message in MessageIterator::for_match_rule(rule, &connection, Some(16))? {
         message?;
-        CHANGED.store(true, Ordering::Release);
-        crate::window::wake_main_loop();
+        report_change();
     }
     Ok(())
 }
 
-/// Listens for monitor changes on a background thread. Without Mutter nothing is reported.
+/// Listens for monitor changes even when the manager starts minimized, before GTK is loaded.
 pub(crate) fn watch() {
     // Also here because this is a start-up call of the window process that runs before any
     // preview is decoded.
@@ -93,7 +98,11 @@ pub(crate) fn watch() {
     let spawned = std::thread::Builder::new()
         .name("frame-monitors".into())
         .spawn(|| {
-            if let Err(err) = listen() {
+            if DesktopHost::is_plasma_session() {
+                if let Err(err) = DesktopHost::watch_monitor_changes(report_change) {
+                    tracing::warn!("could not watch Plasma outputs: {err}");
+                }
+            } else if let Err(err) = listen_mutter() {
                 tracing::debug!("monitor changes are not reported: {err}");
             }
         });
