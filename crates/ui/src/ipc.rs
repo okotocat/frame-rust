@@ -120,6 +120,9 @@ pub enum UiRequest {
     RefreshLibrary,
     /// Open the system's display settings, where monitors are arranged.
     OpenDisplaySettings,
+    /// Open Plasma's wallpaper settings without changing the current wallpaper.
+    #[cfg(target_os = "linux")]
+    OpenWallpaperSettings,
     /// The setup notice's **Enable** button (GNOME Shell extension).
     #[cfg(target_os = "linux")]
     EnableGnomeExtension,
@@ -2131,6 +2134,11 @@ mod tests {
 
         let arrange: UiRequest = serde_json::from_str(r#"{"cmd":"openDisplaySettings"}"#).unwrap();
         assert!(matches!(arrange, UiRequest::OpenDisplaySettings));
+        #[cfg(target_os = "linux")]
+        assert!(matches!(
+            serde_json::from_str::<UiRequest>(r#"{"cmd":"openWallpaperSettings"}"#).unwrap(),
+            UiRequest::OpenWallpaperSettings
+        ));
 
         let lang: UiRequest =
             serde_json::from_str(r#"{"cmd":"setLanguage","language":"zh-CN"}"#).unwrap();

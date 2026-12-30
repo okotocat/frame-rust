@@ -133,8 +133,11 @@ Plasma wallpaper plugin so that icons stay visible and Plasma handles desktop cl
    kpackagetool6 --type Plasma/Wallpaper --install linux/plasma/io.github.frame_rust.wallpaper
    ```
 
-3. Right-click each desktop you want to use, open **Desktop and Wallpaper** settings, select
-   **Frame** as the wallpaper type and apply. Click **Open Frame** to choose a wallpaper.
+3. Open **System Settings → Wallpaper**. The **Wallpaper Settings** button in Frame's
+   setup notice opens the same page. For all monitors, check **Set for all screens**,
+   select **Frame** as the wallpaper type and click **Apply**. On older versions of Plasma,
+   right-click each desktop and select Frame in **Desktop and Wallpaper**.
+   Click **Open Frame** to choose a wallpaper.
    The button uses the installed Frame application menu entry. If you installed only the
    plugin from source, launch `frame-ui` from your build directory instead.
 4. To switch back, choose your previous wallpaper type in Plasma. With the manager running,
@@ -147,6 +150,14 @@ Plasma wallpaper plugin so that icons stay visible and Plasma handles desktop cl
 The plugin uses a private Wayland display. The manager waits for that display at login
 and shows setup instructions while it is missing. A standalone worker exits if it cannot
 connect. No ordinary window is placed above the desktop icons.
+
+On Plasma displays using shared memory, one worker can decode a looping local video
+once for all screens with the same aspect ratio. It renders at the largest screen’s
+resolution. Centered, spanned and time-limited playback keep separate players.
+When Ultra drops four or more frames between half-second checks, the player switches
+to bilinear scaling for the rest of that playback session. Your preset stays unchanged.
+For diagnostics, `frame-tools run-video FILE --no-single-decode` forces separate players
+and `--hq-scaling` keeps the high-quality filters even when playback falls behind.
 
 With **Smooth transition** enabled in Frame's settings, the Plasma plugin keeps the
 last frame of the previous wallpaper while the new one fades in over 700 ms. Each

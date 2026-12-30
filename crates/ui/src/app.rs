@@ -4206,6 +4206,15 @@ impl UiApp {
             | UiRequest::WidgetRemove { .. }
             | UiRequest::WidgetsArrange
             | UiRequest::WidgetsOpenFolder => {}
+            #[cfg(target_os = "linux")]
+            UiRequest::OpenWallpaperSettings => {
+                if let Err(message) = crate::linux::open::open_wallpaper_settings() {
+                    self.push_state_to_ui(Some(UiToast {
+                        kind: "error".into(),
+                        message,
+                    }));
+                }
+            }
             UiRequest::OpenDisplaySettings => {
                 #[cfg(windows)]
                 let res = Command::new("explorer.exe")

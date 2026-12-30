@@ -102,7 +102,7 @@ pub(crate) const fn failure_text(state: SetupState) -> Option<(&'static str, &'s
         ),
         SetupState::PlasmaInactive => (
             "setup.plasmaInactive",
-            "In Plasma, open Desktop and Wallpaper, select Frame on each display you want to use, then click Apply.",
+            "In System Settings → Wallpaper, select Frame and click Apply. To use it everywhere, check “Set for all screens” first.",
         ),
         SetupState::NotInstalled => (
             "setup.notInstalled",

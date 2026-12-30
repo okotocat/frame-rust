@@ -50,6 +50,11 @@ pub(crate) fn open_uri(uri: &str) -> Result<(), String> {
     spawn_reaped("xdg-open", OsStr::new(validate_uri(uri)?))
 }
 
+/// Let the user choose Frame for one screen or all of them in Plasma.
+pub(crate) fn open_wallpaper_settings() -> Result<(), String> {
+    spawn_reaped("systemsettings", OsStr::new("kcm_wallpaper"))
+}
+
 /// Opens the current desktop's display settings.
 pub(crate) fn open_display_settings() -> Result<(), String> {
     if frame_desktop_host::DesktopHost::is_plasma_session() {

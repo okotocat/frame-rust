@@ -680,7 +680,7 @@
   // recent enough graphics driver on Windows (#167).
   const SETUP_TEXT = {
     vulkanOutdated: ["setup.vulkanOutdated", "Your graphics driver is too old for the video engine, so videos play in a basic mode and YouTube streams are off. Update your graphics driver, or install the Vulkan runtime from vulkan.lunarg.com."],
-    plasmaInactive: ["setup.plasmaInactive", "In Plasma, open Desktop and Wallpaper, select Frame on each display you want to use, then click Apply."],
+    plasmaInactive: ["setup.plasmaInactive", "In System Settings → Wallpaper, select Frame and click Apply. To use it everywhere, check “Set for all screens” first."],
     notInstalled: ["setup.notInstalled", "Wallpapers need the frame-rust GNOME extension. Install the frame-rust package (or the extension files), then log out and back in."],
     needsRelogin: ["setup.needsRelogin", "Log out and back in to finish setup."],
     outdated: ["setup.outdated", "frame-rust was updated. Log out and back in to load its new GNOME extension. Until then, windows and the lock screen do not pause wallpapers."],
@@ -702,6 +702,7 @@
       }
       el.querySelector("span").textContent = message;
       el.querySelector("[data-setup-enable]").hidden = setupNotice.state !== "disabled";
+      el.querySelector("[data-setup-wallpaper]").hidden = setupNotice.state !== "plasmaInactive";
     }
   }
 
@@ -717,6 +718,7 @@
   document.addEventListener("click", (ev) => {
     if (ev.target.closest("#btn-quit-app")) post({ cmd: "quitApp" });
     if (ev.target.closest("[data-setup-enable]")) post({ cmd: "enableGnomeExtension" });
+    if (ev.target.closest("[data-setup-wallpaper]")) post({ cmd: "openWallpaperSettings" });
   });
 
   window.__frameReceiveState = function (snapshot) {
